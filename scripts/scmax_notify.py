@@ -117,14 +117,20 @@ def _read_key_from_env_file(path: Path, tighten_permissions: bool = False) -> st
     return ""
 
 
+def _is_inside_skills_dir(directory: Path) -> bool:
+    """Return True if directory sits inside any '.agents/skills', '.claude/skills', 'skills', etc."""
+    parts = directory.parts
+    return "skills" in parts
+
+
 def find_project_env_file(start: Path | None = None) -> Path | None:
     """Walk upward from cwd to find the nearest project .env containing SERVERCHAN_SENDKEY.
 
-    Stop at filesystem root (or $HOME if cwd is outside $HOME? No — walk to git root / fs root;
-    we stop ascending once we pass the filesystem root). Skill install dirs are intentionally
-    NOT searched (their scripts/ parent .env is not part of the chain).
+    NEVER reads .env inside any skills directory (neither directly nor via parent traversal).
     """
     cur = (start or Path.cwd()).resolve()
+    if _is_inside_skills_dir(cur):
+        return None
     for directory in [cur, *cur.parents]:
         candidate = directory / ".env"
         if candidate.is_file() and _read_key_from_env_file(candidate):
@@ -595,6 +601,15 @@ def self_test() -> int:
                     e_key = "scx-33333-" + "D" * 24
                     os.environ[SENDKEY_ENV] = e_key
                     check(resolve_sendkey() == e_key, "Process env SERVERCHAN_SENDKEY overrides project .env")
+                    os.environ.pop(SENDKEY_ENV, None)
+
+                    # NEVER read .env inside any skills directory even if cwd is inside it
+                    skills_sub = Path(cfg_tmp) / "fake-skills" / "skills" / "serverchan-max"
+                    skills_sub.mkdir(parents=True)
+                    s_key = "scx-44444-" + "E" * 24
+                    (Path(cfg_tmp) / "fake-skills" / "skills" / ".env").write_text(f"SERVERCHAN_SENDKEY={s_key}\n", encoding="utf-8")
+                    os.chdir(skills_sub)
+                    check(resolve_sendkey() == g_key, "Skills directory .env is NEVER read (falls back to global)")
                 finally:
                     os.chdir(orig_cwd)
                     os.environ.pop(SENDKEY_ENV, None)

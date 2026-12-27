@@ -18,7 +18,7 @@ description: 通过 Server酱 Max（SCMax，max.ft07.com，SendKey 形如 scx-..
 脚本按以下优先级自动解析 SendKey：
 1. **进程环境变量 `SERVERCHAN_SENDKEY`**
 2. **显式指定文件 `SCMAX_ENV_FILE`**（环境变量路径覆盖）
-3. **项目级 `.env`**：从当前工作目录向上逐级查找最近的 `.env`，读取其中的 `SERVERCHAN_SENDKEY`
+3. **项目级 `.env`**：从当前工作目录向上逐级查找最近的 `.env`，读取其中的 `SERVERCHAN_SENDKEY`（**绝不读取任何 `skills/` 目录树内的 `.env`**，即使当前目录恰好位于 skills 目录下也直接忽略）
 4. **用户全局配置**：`~/.config/serverchan-max/.env`（Linux/macOS，遵循 `XDG_CONFIG_HOME`；Windows 为 `%APPDATA%\serverchan-max\.env`），读取时自动收紧权限为 `600`
 
 ## 首次检查与配置密钥（方案 A：缺 Key 时主动索取并落盘）
