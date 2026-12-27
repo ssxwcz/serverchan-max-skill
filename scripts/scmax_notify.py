@@ -637,11 +637,21 @@ def main() -> int:
     parser.add_argument("--run", action="store_true", help="执行一条命令并在完成后推送合并摘要")
     parser.add_argument("--name", help="--run 模式下的任务显示名")
     parser.add_argument("--self-test", action="store_true", help="运行离线单元测试（不访问真实服务器）")
+    parser.add_argument("--check", action="store_true", help="检查密钥是否已配置（仅输出 OK 或 MISSING，不泄露密钥）")
     parser.add_argument("cmd", nargs=argparse.REMAINDER, help="-- 后的命令")
     args = parser.parse_args()
 
     if args.self_test:
         return self_test()
+
+    if args.check:
+        try:
+            resolve_sendkey()
+            print("OK")
+            return 0
+        except ValueError:
+            print("MISSING")
+            return 1
 
     if args.run:
         return run_and_notify(args)
