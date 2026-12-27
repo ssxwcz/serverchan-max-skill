@@ -6,44 +6,52 @@
 - `POST https://<uid>.max.ft07.com/v1/send`，请求头 `Authorization: Bearer <SendKey>`，JSON Body。
 - 本地预截断字段防止触发 `400 invalid_body` 白白消耗 24h 防火墙配额。
 - `400 / 401 / 403` 绝不重试；`429` 严格按 `Retry-After` 进入本地冷却，冷却期内 **0 次网络请求**直接合并进队列，冷却结束后自动合并为一条摘要补发；`5xx` 有限退避重试最多 2 次。
-- 密钥只从环境变量 `SERVERCHAN_SENDKEY` 或本 skill 根目录的 `.env` 读取，**绝不硬编码、绝不打印到日志、绝不提交进 Git**。
+- **密钥与 Skill 目录彻底分离**：密钥从不存放在 Skill 安装目录中，`npx skills update` 或重装绝不会丢 Key 或泄露 Key。
 
 ## 安装
 
-使用 [`skills`](https://www.npmjs.com/package/skills) CLI 安装（`npx skills add` 原生不支持安装时交互输入密钥，本技能采用「首次使用自动向用户索取并落盘 `.env`」的标准方案）：
+使用 [`skills`](https://www.npmjs.com/package/skills) CLI 安装（`npx skills add` 本身不支持安装时交互输入密钥，本技能采用「首次使用时由 Agent 通过安全弹窗索取并落盘到用户配置目录」的标准方案）：
 
 ```bash
 # 全局安装（推荐，所有项目可用）
-npx skills add ssxwcz/serverchan-max-skill -g -y
+npx skills add ssxwcz/serverchan-max-skill -g
 
 # 或安装到当前项目
-npx skills add ssxwcz/serverchan-max-skill -y
+npx skills add ssxwcz/serverchan-max-skill
 ```
 
-## 配置密钥（三选一，推荐第 1 种）
+## 密钥配置与读取优先级
 
-### 方式 1：首次使用时让 AI Agent 自动帮你配（零手动）
+脚本按以下优先级读取 `SERVERCHAN_SENDKEY`：
 
-安装后直接对 Agent 说：
-> 用 Server酱 给我推送一条测试消息，测试 title=「测试」
+1. **进程环境变量 `SERVERCHAN_SENDKEY`**
+2. **环境变量 `SCMAX_ENV_FILE` 指定的 `.env` 文件**（路径覆盖）
+3. **项目级 `.env`**：从当前工作目录向上逐级查找最近的 `.env`，使用其中的 `SERVERCHAN_SENDKEY`
+   - 适合「每个项目用各自独立的 SendKey 区分推送来源」的场景。
+4. **用户全局配置**：
+   - Linux / macOS：`~/.config/serverchan-max/.env`（遵循 `XDG_CONFIG_HOME`）
+   - Windows：`%APPDATA%\serverchan-max\.env`
+   - 目录权限 `700`、文件权限 `600`，这是你日常默认使用的全局 SendKey 存放处。
 
-Skill 检测到尚未配置密钥时，会主动向你索取 `scx-...` 密钥，并自动写入到该 skill 根目录的 `.env`（Linux/macOS 权限自动设为 `600`）。`.env` 已在 `.gitignore` 中，永远不会被提交。
+### 配置方式
 
-### 方式 2：手动创建 `.env`
+- **方式 1（推荐）：直接让 Agent 帮你配**
+  安装后说「用 Server酱 给我推一条测试消息」，如果还没配密钥，Agent 会弹出安全输入卡片（支持该工具的客户端）向你索取 SendKey，并自动写入 `~/.config/serverchan-max/.env`。
+- **方式 2：手动创建用户全局 `.env`**
 
-在 skill 目录下新建 `.env` 文件（可复制 `.env.example`）：
-
-```dotenv
-SERVERCHAN_SENDKEY=scx-<uid>-你的24位base62密钥
-```
-
-### 方式 3：环境变量
-
-在运行 Agent 的环境中设置（优先级高于 `.env`）：
-
-```bash
-export SERVERCHAN_SENDKEY="scx-<uid>-你的24位base62密钥"
-```
+  Linux / macOS：
+  ```bash
+  mkdir -p ~/.config/serverchan-max && chmod 700 ~/.config/serverchan-max
+  echo 'SERVERCHAN_SENDKEY=scx-<uid>-你的24位base62密钥' > ~/.config/serverchan-max/.env
+  chmod 600 ~/.config/serverchan-max/.env
+  ```
+  Windows PowerShell：
+  ```powershell
+  New-Item -ItemType Directory -Force "$env:APPDATA\serverchan-max" | Out-Null
+  Set-Content -Path "$env:APPDATA\serverchan-max\.env" -Value "SERVERCHAN_SENDKEY=scx-<uid>-你的24位base62密钥"
+  ```
+- **方式 3：某个项目单独用一把 Key**
+  把 `SERVERCHAN_SENDKEY=scx-...` 写进该项目的 `.env`（并确保该项目 `.gitignore` 忽略 `.env`），在该项目目录下调用时会自动优先使用它。
 
 ## 手动调用脚本
 

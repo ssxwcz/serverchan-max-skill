@@ -7,9 +7,10 @@ Usage:
   python3 scripts/scmax_notify.py --self-test
 
 Security invariants:
-  - Reads SendKey from $SERVERCHAN_SENDKEY only (never hardcoded, never logged).
+  - Reads SendKey from env / project .env / user config .env (never hardcoded, never logged).
   - Never follows HTTP redirects (prevents Authorization header leakage).
   - Never writes the SendKey to state/cache files (state file stores only timestamps/counts/queued text).
+  - Skill directory NEVER stores secrets (safe to reinstall/update via `npx skills update`).
 """
 
 from __future__ import annotations
@@ -27,10 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SENDKEY_ENV = "SERVERCHAN_SENDKEY"
-SCRIPT_DIR = Path(__file__).resolve().parent
-# tools/ 的上级目录即 .internal 根目录，通用私有 .env 统一放在 .internal/.env
-INTERNAL_ENV_FILE = SCRIPT_DIR.parent / ".env"
-LOCAL_ENV_FILE = Path(os.environ.get("SCMAX_ENV_FILE", str(INTERNAL_ENV_FILE)))
+ENV_FILE_OVERRIDE_ENV = "SCMAX_ENV_FILE"
 
 IS_WINDOWS = os.name == "nt"
 if IS_WINDOWS:
@@ -38,6 +36,16 @@ if IS_WINDOWS:
 else:
     STATE_DIR = Path(os.environ.get("SCMAX_NOTIFY_STATE_DIR", str(Path.home() / ".local" / "state" / "scmax-notify")))
 STATE_FILE = STATE_DIR / "state.json"
+
+
+def global_env_file() -> Path:
+    """User-level config location (~/.config/serverchan-max/.env on Linux/macOS; %APPDATA% on Windows)."""
+    if IS_WINDOWS:
+        base = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "serverchan-max" / ".env"
 
 MAX_TITLE_CHARS = 100
 MAX_SHORT_CHARS = 200
@@ -83,9 +91,9 @@ def _save_state(state: dict) -> None:
     os.chmod(STATE_FILE, 0o600)
 
 
-def _read_key_from_env_file(path: Path) -> str:
+def _read_key_from_env_file(path: Path, tighten_permissions: bool = False) -> str:
     try:
-        if os.name != "nt":
+        if tighten_permissions and os.name != "nt":
             try:
                 os.chmod(path, 0o600)
             except OSError:
@@ -104,24 +112,63 @@ def _read_key_from_env_file(path: Path) -> str:
                 if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
                     v = v[1:-1]
                 return v.strip()
-    except FileNotFoundError:
-        return ""
-    except OSError:
+    except (FileNotFoundError, OSError, UnicodeDecodeError):
         return ""
     return ""
 
 
+def find_project_env_file(start: Path | None = None) -> Path | None:
+    """Walk upward from cwd to find the nearest project .env containing SERVERCHAN_SENDKEY.
+
+    Stop at filesystem root (or $HOME if cwd is outside $HOME? No — walk to git root / fs root;
+    we stop ascending once we pass the filesystem root). Skill install dirs are intentionally
+    NOT searched (their scripts/ parent .env is not part of the chain).
+    """
+    cur = (start or Path.cwd()).resolve()
+    for directory in [cur, *cur.parents]:
+        candidate = directory / ".env"
+        if candidate.is_file() and _read_key_from_env_file(candidate):
+            return candidate
+    return None
+
+
 def resolve_sendkey() -> str:
+    # 1. Process environment variable
     key = os.environ.get(SENDKEY_ENV, "").strip()
-    if not key and LOCAL_ENV_FILE.is_file():
-        key = _read_key_from_env_file(LOCAL_ENV_FILE)
-    if not key:
-        raise ValueError(
-            f"未设置环境变量 {SENDKEY_ENV}，且本地私有配置文件 {LOCAL_ENV_FILE} 中未找到密钥"
-        )
-    if not UID_RE.match(key):
-        raise ValueError(f"{SENDKEY_ENV} 格式不合法，应为 scx-<uid>-<24位base62>")
-    return key
+    if key:
+        if not UID_RE.match(key):
+            raise ValueError(f"环境变量 {SENDKEY_ENV} 格式不合法，应为 scx-<uid>-<24位base62>")
+        return key
+
+    # 2. Explicit override via SCMAX_ENV_FILE
+    override = os.environ.get(ENV_FILE_OVERRIDE_ENV, "").strip()
+    if override:
+        p = Path(override).expanduser()
+        key = _read_key_from_env_file(p, tighten_permissions=False)
+        if key and UID_RE.match(key):
+            return key
+
+    # 3. Project-level nearest .env (walking up from cwd)
+    proj_env = find_project_env_file()
+    if proj_env is not None:
+        key = _read_key_from_env_file(proj_env, tighten_permissions=False)
+        if key:
+            if not UID_RE.match(key):
+                raise ValueError(f"项目级 {proj_env} 中的 {SENDKEY_ENV} 格式不合法")
+            return key
+
+    # 4. User-level global config ~/.config/serverchan-max/.env (safe from npx skills update)
+    g_env = global_env_file()
+    key = _read_key_from_env_file(g_env, tighten_permissions=True)
+    if key:
+        if not UID_RE.match(key):
+            raise ValueError(f"全局配置 {g_env} 中的 {SENDKEY_ENV} 格式不合法")
+        return key
+
+    raise ValueError(
+        "未找到有效的 Server酱 Max SendKey。请设置环境变量 SERVERCHAN_SENDKEY，"
+        "或在项目 .env 中配置，或写入用户全局配置 ~/.config/serverchan-max/.env"
+    )
 
 
 def endpoint_for(key: str) -> str:
@@ -519,6 +566,42 @@ def self_test() -> int:
             # 5. State file never contains the SendKey
             raw_state = STATE_FILE.read_text(encoding="utf-8")
             check(fake_key not in raw_state, "SendKey NEVER written into state file")
+
+            # 6. Key resolution precedence: env > project .env (walking up) > global XDG .env
+            global_orig_xdg = os.environ.get("XDG_CONFIG_HOME")
+            orig_cwd = os.getcwd()
+            with tempfile.TemporaryDirectory() as cfg_tmp, tempfile.TemporaryDirectory() as proj_tmp:
+                try:
+                    os.environ["XDG_CONFIG_HOME"] = str(Path(cfg_tmp) / "xdg")
+                    os.environ.pop(SENDKEY_ENV, None)
+                    os.environ.pop("SCMAX_ENV_FILE", None)
+                    g_file = global_env_file()
+                    g_file.parent.mkdir(parents=True, exist_ok=True)
+                    g_key = "scx-11111-" + "B" * 24
+                    g_file.write_text(f"SERVERCHAN_SENDKEY={g_key}\n", encoding="utf-8")
+
+                    # Only global exists -> returns global
+                    check(resolve_sendkey() == g_key, "Key fallback to global ~/.config/serverchan-max/.env")
+
+                    # Project .env in parent dir overrides global for subdir cwd
+                    sub = Path(proj_tmp) / "a" / "b"
+                    sub.mkdir(parents=True)
+                    os.chdir(sub)
+                    p_key = "scx-22222-" + "C" * 24
+                    (Path(proj_tmp) / ".env").write_text(f"SERVERCHAN_SENDKEY={p_key}\n", encoding="utf-8")
+                    check(resolve_sendkey() == p_key, "Project .env (found via upward walk) overrides global .env")
+
+                    # Process env overrides project .env
+                    e_key = "scx-33333-" + "D" * 24
+                    os.environ[SENDKEY_ENV] = e_key
+                    check(resolve_sendkey() == e_key, "Process env SERVERCHAN_SENDKEY overrides project .env")
+                finally:
+                    os.chdir(orig_cwd)
+                    os.environ.pop(SENDKEY_ENV, None)
+                    if global_orig_xdg is None:
+                        os.environ.pop("XDG_CONFIG_HOME", None)
+                    else:
+                        os.environ["XDG_CONFIG_HOME"] = global_orig_xdg
         finally:
             time.sleep = real_sleep
             globals()["endpoint_for"] = orig_endpoint_for
